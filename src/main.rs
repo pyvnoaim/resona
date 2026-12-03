@@ -5,6 +5,7 @@ mod api;
 mod cli;
 mod controls;
 mod engine;
+mod plays;
 mod settings;
 mod skin;
 mod state;
@@ -816,6 +817,7 @@ impl eframe::App for App {
 
     /// Where playback is now, for the next launch: while playing, the last save is a song start or a pause behind.
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        if let Some(e) = self.engine.get() { plays::send_last(self.rt.handle(), e.session(), &self.state) }
         let saving = save_resume(&self.state.lock().unwrap());
         if let Some(t) = saving { let _ = t.join(); }
     }

@@ -278,6 +278,7 @@ pub fn run() {
         };
         if k.kind == KeyEventKind::Press && !ui.key(k, slot.get(), &state, rt.handle(), &ctx) { break }
     }
+    if let Some(e) = slot.get() { crate::plays::send_last(rt.handle(), e.session(), &state) }
     let saving = save_resume(&state.lock().unwrap());
     if let Some(t) = saving { let _ = t.join(); }
 }
@@ -1265,6 +1266,8 @@ fn lists_of(s: &State) -> Vec<(Source, String)> {
 // ponytail: looked at twice a second; drop it if crossterm ever returns that error itself.
 #[cfg(unix)]
 #[allow(unsafe_code)]
+// ponytail: a closed tab exits here, so the song playing then goes unreported (`plays::send_last`); share the state
+// with this thread if that matters.
 fn quit_on_hangup() {
     use std::io::IsTerminal;
     if !std::io::stdin().is_terminal() { return } // a pipe's end would look the same

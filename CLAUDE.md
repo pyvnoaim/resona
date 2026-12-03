@@ -28,7 +28,7 @@ Needs Spotify Premium (librespot playback). Everything the app keeps lives in `~
 | `client_id` | the client ID of the user's own Spotify developer app (asked for on first launch; `RESONA_CLIENT_ID` overrides) |
 | `credentials.json` | librespot sign-in |
 | `web_refresh_token` | Web API sign-in (mode 0600) |
-| `settings` | `key=value`: skin, theme, accent (a name or `#rrggbb`), volume, last open list (never a search), `sort:<list>` (each list's order; newest added first by default), `cli_style`, `shuffle` and `repeat` (as last left), `added_to` (playlists you last added to, first in "Add to playlist") |
+| `settings` | `key=value`: skin, theme, accent (a name or `#rrggbb`), volume, last open list (never a search), `sort:<list>` (each list's order; newest added first by default), `cli_style`, `shuffle` and `repeat` (as last left), `added_to` (playlists you last added to, first in "Add to playlist"), `report_plays=on` (reports plays to Spotify, `plays.rs`: off unless set) |
 | `queue` | the play queue, the song in it and how far in (`settings::save_resume`, on every play and pause and on quit): the next launch loads it paused there (`resume`) |
 | `unplayable` | track ids Spotify refused to play, one per line |
 | `following` | followed artist ids, kept from New releases' last good read, the Follow button and each artist page's follow check (only once the file exists): New releases falls back to it when neither the session nor the Web API answers, the Follow button when its check can't |
@@ -52,6 +52,7 @@ Delete the first two to sign in again (and `liked`, `following` and `lists/` too
 | `src/controls.rs` | input: keyboard, macOS menu bar (`muda`), media keys / Now Playing (`souvlaki`) |
 | `src/skin.rs` | how things look: `Skin`, `Look` (sizes), `Pal` (colours), fonts, and the drawn widgets |
 | `src/update.rs` | the launch check for a newer GitHub release, and the update in place: the release downloaded by the app (counted, for the dialog's bar), then the macOS app in /Applications reruns install.sh on it (`RESONA_ZIP`: install.sh must keep reading it, or it downloads again), Linux and Windows unpack it with tar and rename it over their own binary; then reopen |
+| `src/plays.rs` | plays reported to Spotify at each song's end (`Listen` follows the player's events, `report` sends them), so they reach Recently played |
 | `src/settings.rs` | reading and writing `~/.resona/settings` and `unplayable` |
 | `patches/block/` | block 0.1.6 (via souvlaki and cocoa) with its empty-enum extern static made an opaque struct, a future Rust error; drop it once souvlaki moves off block 0.1 |
 | `assets/` | bundled OFL fonts + licenses: DotGothic16 + VT323 (Wired), Archivo regular + extra-bold (Swiss), Courier Prime regular + bold (ASCII) |
@@ -161,6 +162,13 @@ font's default instance.
 - **Free accounts:** librespot calls `exit(1)` when a non-Premium account signs in, saying why only in its log.
   `main`'s logger (`Log`) catches that error line and tells the user first (`premium_needed`: an alert on macOS,
   the terminal handed back and a line in the CLI, stderr elsewhere).
+- **Play reporting** (`plays.rs`, opt-in: `report_plays=on`, since it makes the account look like the desktop app): librespot tells Spotify nothing, so plays never reached Recently played or the
+  listening history. At a song's end (heard 30 s or more, or to within 3 s of its length: librespot also ends songs it can't decode) `report` sends what the desktop app does:
+  a `RawCoreStream` event in the desktop envelope to `/gabo-receiver-service/v3/events/` (the references also write a
+  play-history entry through `herodotus`; it answered 503 every time, and the event alone reached Recently played). Undocumented, copied from StarMusic #185 and materialfy #54: what makes
+  it count is the desktop version (`VERSION`) and the song's `audio_id` (`AUDIO_FILES` metadata). A 200 can still drop
+  an event (refusals are in the body), so it can fail quietly; three failures in a row show a toast once (`send`). The
+  song playing at quit is reported on the way out with any report still on its way (`send_last`, 3 s at most; not when the CLI's tab closes).
 - Errors are stored raw in `State.error` (or an error toast's `Notice`) and shown through `short_err()` (full text on hover).
 
 ## Conventions

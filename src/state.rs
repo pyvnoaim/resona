@@ -189,6 +189,8 @@ pub struct State {
     /// The last search the web player answered (query, when, songs, the rest): going back to it within 10
     /// minutes shows these again.
     pub searched: Option<(String, Instant, Vec<api::Track>, api::Found)>,
+    /// The song being heard, for reporting plays to Spotify (`plays`).
+    pub listen: crate::plays::Listen,
 }
 
 pub enum Lyrics {

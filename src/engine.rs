@@ -17,7 +17,7 @@ use librespot::{
 };
 use librespot_oauth::OAuthClientBuilder;
 
-use crate::{api, settings::*, state::*};
+use crate::{api, plays, settings::*, state::*};
 
 // ponytail: playback borrows librespot's public client ID (same as the official desktop app). The Web API
 // uses your own app (`api::client_id`) because this shared ID gets day-long rate-limit bans there.
@@ -160,6 +160,24 @@ pub async fn connect(state: Shared, slot: Arc<OnceLock<Engine>>, ctx: egui::Cont
         };
         let player = e.player();
         let mut s = state.lock().unwrap();
+        // What's heard, reported to Spotify as each song ends (and on quit: `plays::send_last`).
+        let uri = |t: &librespot::core::SpotifyUri| t.to_uri().unwrap_or_default();
+        let heard = match &ev {
+            PlayerEvent::Playing { track_id, .. } => {
+                let song = uri(track_id);
+                let (src, shuffle) = (s.queue_src.clone(), s.shuffle);
+                s.listen.playing(&song, Instant::now(), || (plays::context_of(src.as_ref(), &e.session().username(), &song), shuffle))
+            }
+            PlayerEvent::Paused { .. } => { s.listen.paused(Instant::now()); None }
+            PlayerEvent::EndOfTrack { track_id, .. } => s.listen.ended(&uri(track_id), Instant::now()),
+            PlayerEvent::Loading { .. } => s.listen.left(Instant::now()),
+            PlayerEvent::Stopped { .. } => s.listen.left(Instant::now()),
+            PlayerEvent::TrackChanged { audio_item } => { s.listen.track(audio_item); None }
+            _ => None,
+        };
+        if let Some(play) = heard {
+            plays::send(e.session(), play, state.clone(), ctx.clone());
+        }
         match ev {
             PlayerEvent::Playing { position_ms, .. } => {
                 (s.pos_ms, s.since) = (position_ms, Some(Instant::now()));
