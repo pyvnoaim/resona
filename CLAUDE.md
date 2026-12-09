@@ -116,6 +116,10 @@ font's default instance.
   (`inspiredby-mix`, and `radio-apollo` gives the same list) follows your listening more than the song, so it's
   only the fallback when the overview query doesn't answer (`api::radio_playlist`, opened like any session
   playlist). The Web API's recommendations are closed to developer apps.
+- **Playlist radio** (`Source::ListRadio`, a playlist page's Radio, the CLI's `I`): `api::list_radio` from the
+  open list's songs (else its first 100, read through the session): its four most common lead artists, three
+  of each one's "Fans also like", five top songs each and eight of the playlist's own, spread by artist
+  (`radio_mix`, shared with song radio). No fallback: `inspiredby-mix` takes no playlist seed (checked December 2026).
 - **New releases** (`Source::NewReleases`): followed artists from the session (`session_following`: your
   profile's following list, so it works through a ban), else the Web API (`GET /me/following`, scope
   `user-follow-read`), else `following`; then which of each artist's albums and singles are under two weeks old,
@@ -124,6 +128,10 @@ font's default instance.
   `Track.added` is the release day: the window draws a dated divider where it changes (`skin::divider`), so this
   list lays out every row instead of `show_rows`. It has no `key`, so it's never the list reopened at launch: that
   would be a burst at startup.
+- **Daylist** (`api::DAYLIST`): Spotify's own, one playlist id for every account, filled in for whoever the
+  session signs in as; opened through the session like any list Spotify made (`main`'s `foreign`). Its title
+  changes through the day (`State.daylist`, read at launch and on every open by `engine::daylist_title`); the
+  sidebar row shows its weekday part (`api::day_part`). Like a visited list, it's never reopened at launch.
 - **The web player's queries** (`api::web_query`): private GraphQL on `api-partner.spotify.com`, signed in with the
   session's login5 and client tokens, so no developer-app call and no developer-app ban. Each has a fixed
   persisted-query hash; if one stops answering for good, take the current hash from the web player. Every caller

@@ -32,6 +32,8 @@ pub enum Source {
     NewReleases,
     /// A song's radio: its artist and "Fans also like" (`api::artist_radio`), else Spotify's mix (a playlist).
     Radio { track: String, name: String },
+    /// A playlist's radio: its most common artists and their "Fans also like" (`api::list_radio`).
+    ListRadio { id: String, name: String },
 }
 
 impl Source {
@@ -186,6 +188,8 @@ pub struct State {
     pub found: Option<api::Found>,
     /// The playlist last opened from search results: not in the sidebar, so its name and owner come from here.
     pub visiting: Option<api::Playlist>,
+    /// Spotify's title for the daylist (`api::DAYLIST`), once asked: at launch and whenever it's opened.
+    pub daylist: Option<String>,
     /// The last search the web player answered (query, when, songs, the rest): going back to it within 10
     /// minutes shows these again.
     pub searched: Option<(String, Instant, Vec<api::Track>, api::Found)>,

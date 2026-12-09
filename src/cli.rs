@@ -69,7 +69,7 @@ const SONG_KEYS: &[(&str, &str)] = &[("enter", "play"), ("a", "queue"), ("l", "l
 const ALL_KEYS: &[(&str, &[(&str, &str)])] = &[
     ("move", &[("↑↓ j k", "move"), ("pgup pgdn", "a page"), ("home end", "top, bottom"), ("tab", "library / songs"), ("enter", "open / play"), ("/", "search"), (".", "the playing song")]),
     ("play", &[("space", "pause / play"), ("n b", "next / back"), ("← →", "seek 10 s"), ("+ -", "volume"), ("m", "mute"), ("s", "shuffle"), ("S", "shuffle the list (an artist: all their songs)"), ("r", "repeat")]),
-    ("song", &[("l", "like"), ("a", "queue (in the queue: remove)"), ("A", "play next (in the queue: to the front)"), ("X", "clear the queue"), ("i", "song radio"), ("g", "artist"), ("G", "album"), ("p", "add to playlist"), ("c", "copy link")]),
+    ("song", &[("l", "like"), ("a", "queue (in the queue: remove)"), ("A", "play next (in the queue: to the front)"), ("X", "clear the queue"), ("i", "song radio"), ("I", "playlist radio"), ("g", "artist"), ("G", "album"), ("p", "add to playlist"), ("c", "copy link")]),
     ("view", &[("v", "lyrics"), ("z", "now playing"), ("f", "artists, fans, shows"), ("o", "sort"), ("t", "card / board"), ("?", "these keys"), ("^L", "redraw"), ("q", "quit")]),
 ];
 
@@ -406,6 +406,13 @@ impl Tui {
             KeyCode::Char('X') => state.lock().unwrap().clear_queue(),
             KeyCode::Char('i') => {
                 let radio = pick.and_then(|t| Some(Source::Radio { track: t.id?, name: t.name }));
+                if open(radio) { self.pane = Pane::Songs }
+            }
+            KeyCode::Char('I') => {
+                let radio = { let s = state.lock().unwrap(); match &s.view {
+                    Some(Source::Playlist(id)) => Some(Source::ListRadio { id: id.clone(), name: list_name(&s, &lists_of(&s)) }),
+                    _ => None,
+                } };
                 if open(radio) { self.pane = Pane::Songs }
             }
             KeyCode::Char('g') => if open(pick.as_ref().and_then(artist_of)) { self.pane = Pane::Songs },
@@ -842,7 +849,7 @@ impl Tui {
         // Body: lists on the left under their two headings, songs on the right under their column heads.
         // The bar only marks what's open and what's playing.
         enum Side { Head(&'static str, String), Gap, List(usize) }
-        let lib = lists.iter().take_while(|(src, _)| !matches!(src, Source::Playlist(_))).count();
+        let lib = lists.iter().take_while(|(src, _)| !matches!(src, Source::Playlist(id) if id != api::DAYLIST)).count();
         let mut side = vec![Side::Head("library", String::new())];
         side.extend((0..lib).map(Side::List));
         side.extend([Side::Gap, Side::Head("playlists", (lists.len() - lib).to_string())]);
@@ -1253,10 +1260,11 @@ fn side(c: C, inner: String) -> String {
     format!("{}{inner}{}", Seg::new(2, None).put("│ ", c).done(), Seg::new(2, None).put(" │", c).done())
 }
 
-/// Liked Songs, New releases, then every playlist: what the left pane lists.
+/// Liked Songs, New releases, the daylist, then every playlist: what the left pane lists.
 fn lists_of(s: &State) -> Vec<(Source, String)> {
     let queue = s.lists_queue().then(|| (Source::Queue, "Queue".to_string()));
-    [(Source::Liked, "Liked Songs".to_string()), (Source::NewReleases, "New releases".to_string())].into_iter()
+    let day = (Source::Playlist(api::DAYLIST.into()), s.daylist.clone().unwrap_or_else(|| "daylist".into()));
+    [(Source::Liked, "Liked Songs".to_string()), (Source::NewReleases, "New releases".to_string()), day].into_iter()
         .chain(queue)
         .chain(s.playlists.iter().map(|p| (Source::Playlist(p.id.clone()), p.name.clone())))
         .collect()
@@ -1331,7 +1339,7 @@ fn list_name(s: &State, lists: &[(Source, String)]) -> String {
         Some(Source::Artist { name, .. } | Source::Album { name, .. }) => name.clone(),
         Some(Source::Playlist(id)) if !lists.iter().any(|(src, _)| src == &Source::Playlist(id.clone())) => s.playlist(id).map_or(String::new(), |p| p.name.clone()), // from search
         Some(Source::Queue) => "queue".into(),
-        Some(Source::Radio { name, .. }) => format!("{name} radio"),
+        Some(Source::Radio { name, .. } | Source::ListRadio { name, .. }) => format!("{name} radio"),
         Some(v) => lists.iter().find(|(src, _)| src == v).map_or(String::new(), |(_, n)| n.clone()),
         None => String::new(),
     }

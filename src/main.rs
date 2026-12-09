@@ -448,14 +448,17 @@ fn merge_liked_puts_new_songs_first_and_drops_unliked() {
 
 /// Switches the main view and streams that list in, page by page.
 pub fn open_list(rt: &tokio::runtime::Handle, e: &Engine, state: &Shared, src: Source, ctx: &egui::Context) {
+    let own;
     {
         let mut s = state.lock().unwrap();
         if s.view.as_ref() == Some(&src) { return }
+        // A playlist's radio starts from its songs as shown, when it's the open list.
+        own = match &src { Source::ListRadio { id, .. } if s.view == Some(Source::Playlist(id.clone())) => s.tracks.clone(), _ => vec![] };
         (s.view, s.loading, s.error, s.expected, s.artist, s.found) = (Some(src.clone()), true, None, None, None, None);
         s.load_id += 1;
         s.tracks.clear();
         // Before any song arrives: pages are sorted as they land. A radio keeps its own order (artists spread apart).
-        s.sort = if matches!(src, Source::Radio { .. }) { Sort::List } else { Sort::saved(&src) };
+        s.sort = if matches!(src, Source::Radio { .. } | Source::ListRadio { .. }) { Sort::List } else { Sort::saved(&src) };
         if src == Source::Queue {
             s.loading = false; // drawn straight from the play queue
             return;
@@ -477,8 +480,28 @@ pub fn open_list(rt: &tokio::runtime::Handle, e: &Engine, state: &Shared, src: S
     }
     let (state, web, http, ctx) = (state.clone(), e.web.clone(), e.http.clone(), ctx.clone());
     let me = e.session().username();
+    if let Source::ListRadio { id, .. } = &src {
+        let (session, me, id, mut own) = (e.session(), state.lock().unwrap().load_id, id.clone(), own);
+        rt.spawn(async move {
+            if own.is_empty() {
+                // Not the open list: its first 100 songs are enough to tell its artists.
+                let _ = api::session_playlist(&session, &id, Sort::List, |t, _| { own.extend(t); own.len() < 100 }).await;
+            }
+            let got = api::list_radio(&session, &http, own, || state.lock().unwrap().load_id == me).await;
+            let mut s = state.lock().unwrap();
+            if s.load_id != me { return } // user moved on
+            match got {
+                Some(tracks) => s.add_tracks(tracks),
+                None => s.error = Some("Playlist radio: Spotify's artist pages didn't answer; try again in a bit".into()),
+            }
+            s.loading = false;
+            drop(s);
+            ctx.request_repaint();
+        });
+        return;
+    }
     let foreign = match &src {
-        Source::Playlist(id) => state.lock().unwrap().playlist(id).is_some_and(|p| !p.web_readable(&me)),
+        Source::Playlist(id) => id == api::DAYLIST || state.lock().unwrap().playlist(id).is_some_and(|p| !p.web_readable(&me)),
         Source::Radio { .. } => true,
         _ => false,
     };
@@ -499,6 +522,9 @@ pub fn open_list(rt: &tokio::runtime::Handle, e: &Engine, state: &Shared, src: S
                 Source::Playlist(id) => Ok(id.clone()),
                 _ => unreachable!(),
             };
+            if matches!(&src, Source::Playlist(id) if id == api::DAYLIST) {
+                tokio::spawn(engine::daylist_title(state.clone(), session.clone(), ctx.clone())); // retitled through the day
+            }
             let key = src.key().unwrap_or_default();
             let version = api::list_version(&session, &src).await;
             if version.as_deref().is_some_and(|v| show_kept(&state, &key, v, me, &ctx)) { return }
@@ -631,7 +657,7 @@ pub fn open_list(rt: &tokio::runtime::Handle, e: &Engine, state: &Shared, src: S
         let mut url = Some(match &src {
             Source::Search(q) => api::search_url(q),
             Source::Liked | Source::Playlist(_) => format!("{page_url}{}", if backwards { 1 } else { size }),
-            Source::Artist { .. } | Source::Album { .. } | Source::Radio { .. } | Source::NewReleases | Source::Queue => return,
+            Source::Artist { .. } | Source::Album { .. } | Source::Radio { .. } | Source::ListRadio { .. } | Source::NewReleases | Source::Queue => return,
         });
         let mut pages = 0;
         while let Some(u) = url {

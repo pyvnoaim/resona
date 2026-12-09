@@ -807,7 +807,7 @@ pub fn boot(ui: &mut egui::Ui, status: &str, error: Option<&str>) {
 /// The sidebar's rows, top to bottom. Queue only shows up while you've queued songs by hand (or are looking at it).
 pub fn side_lists(s: &State) -> Vec<Source> {
     let queue = s.lists_queue().then_some(Source::Queue);
-    [Source::Liked, Source::NewReleases].into_iter().chain(queue).chain(s.playlists.iter().map(|p| Source::Playlist(p.id.clone()))).collect()
+    [Source::Liked, Source::NewReleases, Source::Playlist(api::DAYLIST.into())].into_iter().chain(queue).chain(s.playlists.iter().map(|p| Source::Playlist(p.id.clone()))).collect()
 }
 
 /// The pointer moved (or the wheel moved the rows under it): the row it is over takes the cursor.
@@ -858,7 +858,7 @@ impl App {
                         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(inset)).layout(egui::Layout::left_to_right(egui::Align::Center)));
                         if l.side_cover > 0.0 {
                             let initials = initials(name);
-                            let stamp = match &src { Source::Liked => Stamp::Liked, Source::Queue => Stamp::Queue, Source::NewReleases => Stamp::New, _ => Stamp::Text(&initials) };
+                            let stamp = match &src { Source::Liked => Stamp::Liked, Source::Queue => Stamp::Queue, Source::NewReleases => Stamp::New, Source::Playlist(id) if id == api::DAYLIST => Stamp::Day, _ => Stamp::Text(&initials) };
                             skin::cover(&mut child, img, l.side_cover, stamp, false);
                             child.add_space(10.0);
                             child.vertical(|ui| {
@@ -869,6 +869,10 @@ impl App {
                                 let sub = match (&src, owner.is_empty()) {
                                     (Source::Queue, _) => "up next".to_string(),
                                     (Source::NewReleases, _) => "followed artists · 2 weeks".to_string(),
+                                    (Source::Playlist(id), _) if id == api::DAYLIST => match s.daylist.as_deref() {
+                                        Some(t) => format!("made for you · {}", api::day_part(t)),
+                                        None => "made for you".to_string(),
+                                    },
                                     (_, true) => "playlist".to_string(),
                                     _ => format!("playlist · {owner}"),
                                 };
@@ -884,7 +888,7 @@ impl App {
                                 }
                                 Skin::Ascii => {
                                     // "[LS] Liked Songs": a tag, then the name; `>` marks the open one.
-                                    let tag = match &src { Source::Liked => "LS".to_string(), Source::NewReleases => "NR".into(), Source::Queue => "Q".into(), _ => initials(name) };
+                                    let tag = match &src { Source::Liked => "LS".to_string(), Source::NewReleases => "NR".into(), Source::Playlist(id) if id == api::DAYLIST => "DL".into(), Source::Queue => "Q".into(), _ => initials(name) };
                                     let ink = if selected || on { p.accent } else { p.text };
                                     child.add_sized(vec2(14.0, 20.0), egui::Label::new(RichText::new(if selected { ">" } else { " " }).font(skin::num(15.0)).color(p.accent)));
                                     child.add_sized(vec2(44.0, 20.0), egui::Label::new(RichText::new(format!("[{tag}]")).font(skin::num(14.0)).color(if selected { p.accent } else { p.dim })));
@@ -911,13 +915,14 @@ impl App {
                     row(ui, 0, Source::Liked, None, liked_name, "");
                     // The same rows, in the same order, as `side_lists`.
                     row(ui, 1, Source::NewReleases, None, "New releases", "");
+                    row(ui, 2, Source::Playlist(api::DAYLIST.into()), None, "daylist", "");
                     if s.lists_queue() {
-                        row(ui, 2, Source::Queue, None, "Queue", "");
+                        row(ui, 3, Source::Queue, None, "Queue", "");
                     }
                     for (i, pl) in s.playlists.iter().enumerate() {
                         let img = pl.images.as_ref().and_then(|v| v.last()).map(|i| i.url.as_str());
                         let owner = pl.owner.as_ref().and_then(|o| o.display_name.as_deref()).unwrap_or("");
-                        row(ui, i + 3, Source::Playlist(pl.id.clone()), img, &pl.name, owner);
+                        row(ui, i + 4, Source::Playlist(pl.id.clone()), img, &pl.name, owner);
                     }
                     ui.add_space(8.0);
                     let r = skin::text_field(ui, "new-list", "new playlist_", "New playlist", &mut self.new_list);
@@ -963,7 +968,8 @@ impl App {
             Some(Source::Queue) => ("Queue".to_string(), None),
             Some(Source::Artist { name, .. }) => (name.clone(), s.artist.as_ref().and_then(|a| a.portrait.clone())),
             Some(Source::Album { name, .. }) => (name.clone(), s.tracks.first().and_then(|t| t.album.images.get(1).or(t.album.images.first())).map(|i| i.url.clone())),
-            Some(Source::Radio { name, .. }) => (format!("{name} Radio"), s.tracks.first().and_then(|t| t.album.images.get(1).or(t.album.images.first())).map(|i| i.url.clone())),
+            Some(Source::Radio { name, .. } | Source::ListRadio { name, .. }) => (format!("{name} Radio"), s.tracks.first().and_then(|t| t.album.images.get(1).or(t.album.images.first())).map(|i| i.url.clone())),
+            Some(Source::Playlist(id)) if id == api::DAYLIST => (s.daylist.clone().unwrap_or_else(|| "daylist".into()), None),
             Some(Source::Playlist(id)) => s.playlist(id)
                 .map(|pl| (pl.name.clone(), pl.images.as_ref().and_then(|v| v.get(1).or(v.first())).map(|i| i.url.clone())))
                 .unwrap_or_default(),
@@ -975,13 +981,15 @@ impl App {
             Some(Source::Queue) => ("queue", "lst", "キュー"),
             Some(Source::Artist { .. }) => ("artist", "art", "アーティスト"),
             Some(Source::Album { .. }) => ("album", "alb", "アルバム"),
-            Some(Source::Radio { .. }) => ("radio", "rad", "ラジオ"),
+            Some(Source::Radio { .. } | Source::ListRadio { .. }) => ("radio", "rad", "ラジオ"),
             Some(Source::NewReleases) => ("new releases", "new", "新着"),
+            Some(Source::Playlist(id)) if id == api::DAYLIST => ("made for you", "pls", "デイリスト"),
             Some(_) => ("playlist", "pls", "プレイリスト"),
         };
         let file = match &s.view {
             None => "connect.exe".to_string(),
             Some(Source::Search(_)) => "search.exe".to_string(),
+            Some(Source::Playlist(id)) if id == api::DAYLIST => "daylist.pls".to_string(),
             Some(_) => format!("{}.{ext}", slug(&title)),
         };
         let tag = jp;
@@ -1029,6 +1037,7 @@ impl App {
                         Source::Search(_) => Stamp::Search,
                         Source::Queue => Stamp::Queue,
                         Source::NewReleases => Stamp::New,
+                        Source::Playlist(ref id) if id == api::DAYLIST => Stamp::Day,
                         _ => Stamp::Text(&initials),
                     };
                     // Artist pages carry three more lines (stats, popularity, shows): a bigger cover keeps up with them.
@@ -1161,6 +1170,10 @@ impl App {
                                 let caps = !matches!(sk, Skin::Swiss);
                                 if skin::action_button(ui, if caps { "▶ PLAY" } else { "Play" }, true).clicked() { play_all = Some(false) }
                                 if skin::action_button(ui, if caps { "SHUFFLE" } else { "Shuffle" }, false).clicked() { play_all = Some(true) }
+                                if let Source::Playlist(id) = &view
+                                    && skin::action_button(ui, if caps { "RADIO" } else { "Radio" }, false).on_hover_text("Its artists and the ones their fans also like").clicked() {
+                                    goto = Some(Source::ListRadio { id: id.clone(), name: title.clone() });
+                                }
                                 if let (Source::Artist { id, .. }, Some(a)) = (&view, &s.artist) {
                                     let text = match (a.followed, caps) { (true, true) => "FOLLOWING", (true, false) => "Following", (false, true) => "FOLLOW", (false, false) => "Follow" };
                                     if skin::action_button(ui, text, false).clicked() { follow = Some(id.clone()) }
@@ -1623,9 +1636,10 @@ impl App {
 #[test]
 fn sidebar_lists_the_queue_only_while_it_shows() {
     let mut s = State::default();
-    assert!(side_lists(&s) == [Source::Liked, Source::NewReleases]);
+    let day = Source::Playlist(api::DAYLIST.into());
+    assert!(side_lists(&s) == [Source::Liked, Source::NewReleases, day.clone()]);
     s.queued = 1;
-    assert!(side_lists(&s) == [Source::Liked, Source::NewReleases, Source::Queue]);
+    assert!(side_lists(&s) == [Source::Liked, Source::NewReleases, day, Source::Queue]);
 }
 
 #[test]

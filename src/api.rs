@@ -368,6 +368,34 @@ pub async fn list_version(session: &Session, src: &crate::state::Source) -> Opti
     }
 }
 
+/// Spotify's daylist: one id for every account, filled in for whoever asks and retitled through the day
+/// ("american hip hop slide wednesday afternoon"). Read through the session like any list Spotify made.
+pub const DAYLIST: &str = "37i9dQZF1EP6YuccBxUcC1";
+
+/// A playlist's title through the session: the daylist's changes a few times a day.
+pub async fn session_list_title(session: &Session, id: &str) -> Option<String> {
+    use librespot::protocol::playlist4_external::SelectedListContent;
+    use protobuf::Message;
+    let path = format!("/playlist/v2/playlist/{id}?from=0&length=1");
+    let bytes = patient(|| session.spclient().request(&reqwest::Method::GET, &path, None, None)).await.ok()?;
+    let list = SelectedListContent::parse_from_bytes(&bytes).ok()?;
+    Some(list.attributes.get_or_default().name().to_string()).filter(|n| !n.is_empty())
+}
+
+/// The daylist's title from its weekday on ("wednesday afternoon"), without the mood words before it.
+pub fn day_part(title: &str) -> &str {
+    const DAYS: [&str; 7] = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+    let lower = title.to_ascii_lowercase(); // same byte offsets as `title`
+    DAYS.iter().filter_map(|d| lower.rfind(d)).max().map_or(title, |i| &title[i..])
+}
+
+#[test]
+fn day_part_drops_the_moods() {
+    assert_eq!(day_part("american hip hop slide Wednesday afternoon"), "Wednesday afternoon");
+    assert_eq!(day_part("chill late night"), "chill late night");
+    assert_eq!(day_part("İstanbul sunday night"), "sunday night");
+}
+
 /// Liked Songs' version: a hash of its ids, in any order.
 pub fn liked_version(ids: &std::collections::HashSet<String>) -> String {
     use std::hash::{DefaultHasher, Hash, Hasher};
@@ -594,10 +622,10 @@ pub struct Release {
 }
 
 /// The playlist Spotify makes as a song's radio (similar songs), as the official client asks for it.
-pub async fn radio_playlist(session: &Session, track: &str) -> Result<String, String> {
-    let path = format!("/inspiredby-mix/v2/seed_to_playlist/spotify:track:{track}?response-format=json");
-    let bytes = patient(|| session.spclient().request(&reqwest::Method::GET, &path, None, None)).await.map_err(|e| format!("Song radio: {e}"))?;
-    radio_id(&bytes).ok_or_else(|| "Song radio: Spotify has no radio for this song".to_string())
+pub async fn radio_playlist(session: &Session, seed: &str) -> Result<String, String> {
+    let path = format!("/inspiredby-mix/v2/seed_to_playlist/{seed}?response-format=json");
+    let bytes = patient(|| session.spclient().request(&reqwest::Method::GET, &path, None, None)).await.map_err(|e| format!("Radio: {e}"))?;
+    radio_id(&bytes).ok_or_else(|| "Radio: Spotify has no radio for this".to_string())
 }
 
 /// A song's radio from its artist's "Fans also like": the song, then the top songs of its artist and up to nine
@@ -611,36 +639,87 @@ pub async fn artist_radio(session: &Session, http: &reqwest::Client, track: &str
     let related = artist_overview(session, http, &artist).await?.related;
     if related.is_empty() || !go() { return None }
     let artists: Vec<String> = std::iter::once(artist).chain(related.into_iter().take(9).map(|c| c.id)).collect();
+    let picks = top_songs(session, &artists, 6).await;
+    if picks.is_empty() || !go() { return None }
+    let radio = radio_mix(Some(Track::from(seed)), vec![], session_tracks(session, &picks).await, &artists, crate::state::seed());
+    Some(radio).filter(|r| r.len() > 1)
+}
+
+/// A playlist's radio, from its songs (`own`): its four most common artists and three of each one's "Fans
+/// also like", their top songs and eight of the playlist's own, artists spread apart. None as `artist_radio`.
+/// ~70 session requests (12 artists, up to 60 songs) and four queries.
+pub async fn list_radio(session: &Session, http: &reqwest::Client, mut own: Vec<Track>, go: impl Fn() -> bool) -> Option<Vec<Track>> {
+    let top = top_artists(&own, 4);
     let mut set = tokio::task::JoinSet::new();
-    for id in artists.clone() {
-        let session = session.clone();
+    for id in top.clone() {
+        let (session, http) = (session.clone(), http.clone());
+        set.spawn(async move { artist_overview(&session, &http, &id).await.map(|o| o.related) });
+    }
+    let n = top.len();
+    let mut artists = top;
+    while let Some(done) = set.join_next().await {
+        for c in done.ok().flatten().unwrap_or_default().into_iter().take(3) {
+            if !artists.contains(&c.id) { artists.push(c.id) }
+        }
+    }
+    if artists.len() == n || !go() { return None } // no "Fans also like" came back
+    let picks = top_songs(session, &artists, 5).await;
+    if picks.is_empty() || !go() { return None }
+    crate::state::spread_shuffle(&mut own, crate::state::seed());
+    own.truncate(8);
+    Some(radio_mix(None, own, session_tracks(session, &picks).await, &artists, crate::state::seed())).filter(|r| r.len() > 8)
+}
+
+/// The lead artists that come up most in `songs`, most first (ties: the first seen).
+fn top_artists(songs: &[Track], n: usize) -> Vec<String> {
+    let mut count: Vec<(String, usize)> = vec![];
+    for id in songs.iter().filter_map(|t| t.artists.first()?.id.clone()) {
+        match count.iter_mut().find(|(a, _)| *a == id) {
+            Some((_, c)) => *c += 1,
+            None => count.push((id, 1)),
+        }
+    }
+    count.sort_by_key(|(_, c)| std::cmp::Reverse(*c)); // stable: ties keep their order
+    count.into_iter().take(n).map(|(a, _)| a).collect()
+}
+
+#[test]
+fn top_artists_counts_lead_artists() {
+    let t = |by: &str| Track { artists: vec![Named { id: Some(by.into()), name: by.into() }], ..Default::default() };
+    let songs = [t("a"), t("b"), t("b"), t("c"), t("c"), t("d")];
+    assert_eq!(top_artists(&songs, 3), ["b", "c", "a"]);
+}
+
+/// Each artist's first `n` top songs here, all asked at once.
+async fn top_songs(session: &Session, artists: &[String], n: usize) -> Vec<SpotifyUri> {
+    let mut set = tokio::task::JoinSet::new();
+    for id in artists {
+        let (session, id) = (session.clone(), id.clone());
         set.spawn(async move {
             let u = SpotifyUri::from_uri(&format!("spotify:artist:{id}")).ok()?;
             let a = patient(|| metadata::Artist::get(&session, &u)).await.ok()?;
-            Some(a.top_tracks.for_country(&session.country()).0.into_iter().take(6).collect::<Vec<_>>())
+            Some(a.top_tracks.for_country(&session.country()).0.into_iter().take(n).collect::<Vec<_>>())
         });
     }
     let mut picks = vec![];
     while let Some(done) = set.join_next().await {
         if let Ok(Some(top)) = done { picks.extend(top) }
     }
-    if picks.is_empty() || !go() { return None }
-    let radio = radio_mix(Track::from(seed), session_tracks(session, &picks).await, &artists, crate::state::seed());
-    Some(radio).filter(|r| r.len() > 1)
+    picks
 }
 
-/// The seed song first, then the rest spread by artist, numbered in that order. Only songs led by one of the
-/// radio's artists (a top song can be someone else's with a feature), each song once (the same song comes on
-/// several releases, each with its own id).
-fn radio_mix(seed: Track, picks: Vec<Track>, artists: &[String], shuffle: u64) -> Vec<Track> {
+/// The seed song first (song radio), then the rest spread by artist, numbered in that order: `own` songs as they
+/// are (a playlist's), `picks` only when led by one of the radio's artists (a top song can be someone else's with
+/// a feature). Each song once (the same song comes on several releases, each with its own id).
+fn radio_mix(seed: Option<Track>, own: Vec<Track>, picks: Vec<Track>, artists: &[String], shuffle: u64) -> Vec<Track> {
     let key = |t: &Track| (t.name.to_lowercase(), t.artists.first().map(|a| a.name.clone()));
-    let mut seen = std::collections::HashSet::from([key(&seed)]);
-    let mut picks: Vec<Track> = picks.into_iter()
+    let mut seen: std::collections::HashSet<_> = seed.iter().map(key).collect();
+    let mut rest: Vec<Track> = own.into_iter().filter(|t| seen.insert(key(t))).collect();
+    rest.extend(picks.into_iter()
         .filter(|t| t.artists.first().and_then(|a| a.id.as_ref()).is_some_and(|id| artists.contains(id)))
-        .filter(|t| seen.insert(key(t)))
-        .collect();
-    crate::state::spread_shuffle(&mut picks, shuffle);
-    let mut out: Vec<Track> = std::iter::once(seed).chain(picks).collect();
+        .filter(|t| seen.insert(key(t))));
+    crate::state::spread_shuffle(&mut rest, shuffle);
+    let mut out: Vec<Track> = seed.into_iter().chain(rest).collect();
     for (i, t) in out.iter_mut().enumerate() { t.pos = i }
     out
 }
@@ -649,7 +728,7 @@ fn radio_mix(seed: Track, picks: Vec<Track>, artists: &[String], shuffle: u64) -
 fn radio_starts_with_its_song_once() {
     let t = |id: &str, name: &str, by: &str| Track { id: Some(id.into()), name: name.into(), artists: vec![Named { id: Some(by.into()), name: by.into() }], ..Default::default() };
     let picks = vec![t("a", "A", "x"), t("s2", "Seed", "x"), t("b", "B", "y"), t("b2", "B", "y"), t("f", "Feat", "z")];
-    let got = radio_mix(t("s", "Seed", "x"), picks, &["x".into(), "y".into()], 7);
+    let got = radio_mix(Some(t("s", "Seed", "x")), vec![], picks, &["x".into(), "y".into()], 7);
     assert_eq!(got[0].id.as_deref(), Some("s"));
     assert_eq!(got.len(), 3); // the seed's other release, B's second release and z's song are left out
     assert!(got.iter().enumerate().all(|(i, t)| t.pos == i));
@@ -1354,5 +1433,25 @@ fn artist_radio_follows_the_song() {
         for t in &radio { eprintln!("{} - {}", t.artists.first().map_or("", |a| a.name.as_str()), t.name) }
         assert_eq!(radio[0].id.as_deref(), Some("1otWPa1D68VhPGWjOH2SgA"));
         assert!(radio.len() > 20);
+    });
+}
+
+#[test]
+#[ignore = "live: needs ~/.resona/credentials.json and the network (cargo test -- --ignored)"]
+fn list_radio_follows_the_playlist() {
+    use librespot::core::{cache::Cache, config::SessionConfig};
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let cache = Cache::new(Some(std::env::home_dir().unwrap().join(".resona")), None, None, None).unwrap();
+        let creds = cache.credentials().expect("signed in");
+        let session = Session::new(SessionConfig::default(), Some(cache));
+        session.connect(creds, true).await.unwrap();
+        let mut own = Vec::new();
+        session_playlist(&session, DAYLIST, crate::state::Sort::List, |t, _| { own.extend(t); true }).await.unwrap();
+        let radio = list_radio(&session, &reqwest::Client::new(), own, || true).await.expect("a radio");
+        for t in &radio { eprintln!("{} - {}", t.artists.first().map_or("", |a| a.name.as_str()), t.name) }
+        assert!(radio.len() > 20);
+        // Spotify's own, the fallback: does it take a playlist seed?
+        eprintln!("fallback: {:?}", radio_playlist(&session, &format!("spotify:playlist:{DAYLIST}")).await);
     });
 }

@@ -131,6 +131,7 @@ pub async fn connect(state: Shared, slot: Arc<OnceLock<Engine>>, ctx: egui::Cont
     // Hearts: ~/.resona/liked at once, then the whole set fresh through the session (one request).
     if let Some(ids) = load_liked_ids() { let mut s = state.lock().unwrap(); (s.liked, s.liked_complete) = (ids, true) }
     tokio::spawn(load_liked(state.clone(), engine.session(), ctx.clone()));
+    tokio::spawn(daylist_title(state.clone(), engine.session(), ctx.clone()));
     let _ = slot.set(engine);
     let e = slot.get().unwrap();
     set("");
@@ -239,6 +240,14 @@ pub async fn connect(state: Shared, slot: Arc<OnceLock<Engine>>, ctx: egui::Cont
         ctx.request_repaint();
     }
     Ok(())
+}
+
+/// The daylist's current title, for its sidebar row and header.
+pub async fn daylist_title(state: Shared, session: Session, ctx: egui::Context) {
+    if let Some(t) = api::session_list_title(&session, api::DAYLIST).await {
+        state.lock().unwrap().daylist = Some(t);
+        ctx.request_repaint();
+    }
 }
 
 /// Every liked track id, so lists can show hearts: Liked Songs as a playback context, all of it in one session

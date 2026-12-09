@@ -844,6 +844,7 @@ const LOUPE: Icon = (9.0, 9.0, &[[2.0, 0.0, 3.0, 1.0], [1.0, 1.0, 1.0, 1.0], [5.
 const NOTE: Icon = (7.0, 8.0, &[[2.0, 0.0, 1.0, 6.0], [3.0, 0.0, 2.0, 1.0], [5.0, 1.0, 1.0, 2.0], [0.0, 5.0, 3.0, 3.0]]);
 const MENU: Icon = (7.0, 7.0, &[[0.0, 0.0, 7.0, 1.0], [0.0, 3.0, 7.0, 1.0], [0.0, 6.0, 7.0, 1.0]]);
 const SPARKLE: Icon = (9.0, 9.0, &[[4.0, 0.0, 1.0, 2.0], [3.0, 2.0, 3.0, 1.0], [2.0, 3.0, 5.0, 1.0], [0.0, 4.0, 9.0, 1.0], [2.0, 5.0, 5.0, 1.0], [3.0, 6.0, 3.0, 1.0], [4.0, 7.0, 1.0, 2.0]]);
+const SUN: Icon = (15.0, 15.0, &[[6.0, 0.0, 3.0, 2.0], [6.0, 13.0, 3.0, 2.0], [0.0, 6.0, 2.0, 3.0], [13.0, 6.0, 2.0, 3.0], [2.0, 2.0, 2.0, 2.0], [11.0, 2.0, 2.0, 2.0], [2.0, 11.0, 2.0, 2.0], [11.0, 11.0, 2.0, 2.0], [5.0, 4.0, 5.0, 1.0], [4.0, 5.0, 7.0, 5.0], [5.0, 10.0, 5.0, 1.0]]);
 const HEART: Icon = (7.0, 6.0, &[[1.0, 0.0, 2.0, 1.0], [4.0, 0.0, 2.0, 1.0], [0.0, 1.0, 7.0, 2.0], [1.0, 3.0, 5.0, 1.0], [2.0, 4.0, 3.0, 1.0], [3.0, 5.0, 1.0, 1.0]]);
 
 /// Draws `icon` centred on `center`, `scale` px per cell.
@@ -1050,6 +1051,8 @@ pub enum Stamp<'a> {
     Search,
     /// New releases: a four-point sparkle.
     New,
+    /// The daylist: a pixel sun.
+    Day,
     Text(&'a str),
     None,
 }
@@ -1060,7 +1063,7 @@ pub fn cover(ui: &mut egui::Ui, url: Option<&str>, size: f32, stamp: Stamp, big:
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
     if s == Skin::Ascii {
         // The cover in characters; a list without a picture gets its own art with its tag lettered in the corner.
-        let tag = match stamp { Stamp::Liked => "<3", Stamp::Queue => "Q", Stamp::Search => "?", Stamp::New => "NR", Stamp::Text(t) => t, Stamp::None => "" };
+        let tag = match stamp { Stamp::Liked => "<3", Stamp::Queue => "Q", Stamp::Search => "?", Stamp::New => "NR", Stamp::Day => "DL", Stamp::Text(t) => t, Stamp::None => "" };
         let painter = ui.painter();
         char_cover(painter, rect, url, url.unwrap_or(tag), if big { p.text } else { p.dim });
         if url.is_none() && !tag.is_empty() {
@@ -1111,6 +1114,21 @@ pub fn cover(ui: &mut egui::Ui, url: Option<&str>, size: f32, stamp: Stamp, big:
             let (c, r, w) = (rect.center(), size * 0.3, size * 0.07);
             for (a, b) in [(vec2(0.0, r), vec2(w, 0.0)), (vec2(r, 0.0), vec2(0.0, w))] {
                 painter.add(egui::Shape::convex_polygon(vec![c - a, c + b, c + a, c - b], p.panel, Stroke::NONE));
+            }
+        }
+        (Skin::Wired, Stamp::Day) => {
+            painter.rect(rect, 0.0, p.surface, Stroke::new(1.0_f32, p.accent), StrokeKind::Inside);
+            pixels(painter, rect.center(), SUN, (size * 0.6 / 15.0).floor().max(2.0), p.accent);
+        }
+        (Skin::Swiss, Stamp::Day) => {
+            // A disc and eight rays.
+            painter.rect_filled(rect, 0.0, p.text);
+            let (c, r) = (rect.center(), size * 0.13);
+            painter.circle_filled(c, r, p.panel);
+            let st = Stroke::new((size / 22.0).max(2.0), p.panel);
+            for k in 0..8 {
+                let d = Vec2::angled(k as f32 * std::f32::consts::FRAC_PI_4);
+                painter.line_segment([c + d * r * 1.6, c + d * r * 2.4], st);
             }
         }
         (Skin::Wired, Stamp::Liked) => {
