@@ -699,6 +699,34 @@ pub async fn session_artist(session: &Session, http: &reqwest::Client, id: &str)
     Ok((portrait, artist.popularity.clamp(0, 100) as u8, top, releases, latest))
 }
 
+/// Every song on an artist's releases (`releases` newest first), handed to `each` a release at a time; each name
+/// once per main artist, and none of `have`: a single that's also on an album comes once, the newest copy. Stops
+/// when `each` says false. One session read per release and one per song; past the first 200 it goes at ~8/s, as
+/// `session_playlist` does, so the player keeps room (Yeat's 56 releases: ~30 s).
+pub async fn artist_songs(session: &Session, releases: &[Release], have: &[Track], mut each: impl FnMut(Vec<Track>) -> bool) {
+    let (mut seen, mut spent): (std::collections::HashSet<_>, _) = (have.iter().map(song_key).collect(), 0);
+    for r in releases {
+        let Ok(songs) = session_album(session, &r.id).await else { continue }; // one unreadable release keeps the others
+        let asked = songs.len() as u64 + 1;
+        spent += asked;
+        let new: Vec<Track> = songs.into_iter().filter(|t| seen.insert(song_key(t))).collect();
+        if !new.is_empty() && !each(new) { return }
+        if spent > 200 { tokio::time::sleep(Duration::from_millis(125 * asked)).await }
+    }
+}
+
+/// What makes two releases' songs the same song: the name (any case) and the main artist.
+fn song_key(t: &Track) -> (String, Option<String>) {
+    (t.name.to_lowercase(), t.artists.first().map(|a| a.name.clone()))
+}
+
+#[test]
+fn a_single_and_its_album_copy_are_one_song() {
+    let t = |name: &str, by: &str| Track { name: name.into(), artists: vec![Named { id: None, name: by.into() }], ..Default::default() };
+    assert_eq!(song_key(&t("Turbo", "Glokk")), song_key(&t("TURBO", "Glokk")));
+    assert_ne!(song_key(&t("Turbo", "Glokk")), song_key(&t("Turbo", "Someone")));
+}
+
 /// Every release read one by one through the session, newest first, and the newest ones' songs.
 async fn session_releases(session: &Session, artist: &metadata::Artist) -> (Vec<Release>, Vec<SpotifyUri>) {
     let ids: Vec<SpotifyUri> = artist.albums_current().chain(artist.singles_current()).chain(artist.compilations_current()).cloned().collect();
@@ -1099,6 +1127,12 @@ fn artist_page_lists_releases_newest_first() {
         for t in &latest { eprintln!("latest: {} ({})", t.name, t.album.name) }
         assert!(!top.is_empty() && !latest.is_empty());
         assert!(releases.windows(2).all(|w| w[0].year >= w[1].year));
+        // Shuffle plays the whole discography, each song once, not the page's 20.
+        let mut all = top.clone();
+        artist_songs(&session, &releases, &top, |more| { all.extend(more); true }).await;
+        eprintln!("{} songs on {} releases", all.len(), releases.len());
+        assert!(all.len() > top.len() + latest.len());
+        assert_eq!(all.iter().map(song_key).collect::<std::collections::HashSet<_>>().len(), all.len());
     });
 }
 

@@ -336,8 +336,26 @@ impl State {
     /// Songs arriving for the open list (a page, or all of them), each with its `pos` set by the loader:
     /// pages can arrive in any order (newest first loads the end of a list first).
     pub fn add_tracks(&mut self, new: Vec<api::Track>) {
+        // The list being played, started before it finished loading: the rest joins the queue too, or it would
+        // end where the loading was.
+        if self.queue_src.is_some() && self.queue_src == self.view { self.grow_queue(&new) }
         self.tracks.extend(new);
         self.sort_tracks();
+    }
+
+    /// Songs joining the list being played (the rest of a list still loading, an artist's whole discography):
+    /// shuffled into what's left after the hand-queued songs, else at the end. Songs it already has stay out, so
+    /// reopening the playing list adds nothing.
+    pub fn grow_queue(&mut self, new: &[api::Track]) {
+        let have: HashSet<&str> = self.base.iter().filter_map(|t| t.id.as_deref()).collect();
+        let more: Vec<api::Track> = new.iter().filter(|t| t.id.as_deref().is_some_and(|id| !have.contains(id))).cloned().collect();
+        self.base.extend(more.iter().cloned());
+        if self.shuffle {
+            let mut rest = self.queue.split_off(self.queued_range().end);
+            rest.extend(more);
+            spread_shuffle(&mut rest, seed());
+            self.queue.extend(rest);
+        } else { self.queue.extend(more) }
     }
 
     /// New releases in date order: a divider wherever the release day changes (the window's and the CLI's).
@@ -538,6 +556,18 @@ pub fn skipping_passes_refused_tracks_in_both_directions() {
     assert_eq!(next_playable(&q, &skip, 3, -1), Some(0));
     assert_eq!(next_playable(&q, &skip, 3, 1), None);
     assert_eq!(next_playable(&q, &skip, 0, -1), None);
+}
+
+#[test]
+fn a_list_still_loading_keeps_filling_the_queue_playing_it() {
+    let t = |id: &str| api::Track { id: Some(id.into()), ..Default::default() };
+    let mut s = State { view: Some(Source::Liked), queue_src: Some(Source::Liked), ..Default::default() };
+    (s.queue, s.base) = (vec![t("a"), t("b")], vec![t("a"), t("b")]);
+    s.add_tracks(vec![t("b"), t("c")]); // "b" came with the first part
+    assert_eq!(s.queue.iter().filter_map(|t| t.id.as_deref()).collect::<Vec<_>>(), ["a", "b", "c"]);
+    s.view = Some(Source::NewReleases); // another list loading: the queue stays as it is
+    s.add_tracks(vec![t("d")]);
+    assert_eq!(s.queue.len(), 3);
 }
 
 #[test]

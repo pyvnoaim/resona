@@ -95,7 +95,8 @@ font's default instance.
 - **Queue:** `queue` is the list being played (shuffled or not), `base` its original order, `queued` the hand-added
   songs right after `qi`. `Source::Queue` is drawn straight from the queue, not loaded: only the `queued` songs (the playing song and the rest of its list play on but aren't the queue). In the Queue view, Q / `a` / the song menu take a song out (`State::queue_row`), Play next moves it to the front, and ⇧Q (CLI `X`) clears it all (`clear_queue`). Shuffle is our own
   (`spread_shuffle`): each artist's songs are spaced evenly through the queue; switched on with nothing playing,
-  it starts the open list.
+  it starts the open list. A list played before it finished loading keeps filling the queue as the rest arrives
+  (`add_tracks` → `grow_queue`), or it would end where the loading was.
 - **Rate limits:** `api::get` retries short `retry-after` waits and turns anything over 60s into an error.
   librespot has its own limiter too: 300 session requests per 30 s, then 10/s, shared with playback. Session
   loaders go through `api::patient` (waits it out) and `session_playlist` paces itself past 200 songs; a starved
@@ -132,7 +133,9 @@ font's default instance.
   (`web_releases`: every release in one request, instead of one session read each). Popularity (0–100, a score,
   not a count) is in the session's artist record; the session's own `related` list is empty. When a query doesn't
   answer, the page leaves its numbers, related artists and shows out, and releases fall back to the session
-  (`session_releases`).
+  (`session_releases`). The page's Shuffle (the CLI's `S`) plays every song on those releases, not just the 20 shown
+  (`shuffle_list`): those start at once, the rest are shuffled in as `api::artist_songs` reads them (one copy per
+  song name, paced past 200 requests: ~30 s for a long discography) through `State::grow_queue`.
 - **Search** goes through the web player's `searchDesktop` query (`api::web_search`): 50 songs plus 50 each of
   artists, albums and playlists in one request, kept in `State.found` and filtered on the page (All / Songs /
   Artists / Albums / Playlists; the CLI steps through them with `f`). If it doesn't answer, the Web API's search

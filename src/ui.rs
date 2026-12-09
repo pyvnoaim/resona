@@ -210,7 +210,10 @@ fn strip(ui: &mut egui::Ui, salt: &str, items: &[(&str, Option<&str>, String)], 
     if wrap {
         ui.horizontal_wrapped(covers);
     } else {
-        let scroll = egui::ScrollArea::horizontal().id_salt(salt).show(ui, |ui| ui.horizontal(&mut covers));
+        let mut scroll = egui::ScrollArea::horizontal().id_salt(salt).show(ui, |ui| ui.horizontal(&mut covers));
+        // egui's `inner_rect` is the room left when the area began (low on a long page, so Ascii's bar crossed
+        // the covers); a strip that only scrolls sideways is as tall as its covers.
+        scroll.inner_rect.max.y = scroll.inner_rect.min.y + scroll.content_size.y;
         skin::char_scroll(ui, &scroll);
     }
     hit
@@ -1422,8 +1425,8 @@ impl App {
             }
         }
         if resort { s.cycle_sort() }
-        if let (Some(shuffled), Some(e)) = (play_all, self.engine.get()) {
-            if shuffled { s.shuffle = true }
+        let shuffle = play_all == Some(true); // after `drop(s)`: `shuffle_list` locks the state itself
+        if let (Some(false), Some(e)) = (play_all, self.engine.get()) {
             let (list, src) = (s.tracks.clone(), s.view.clone());
             s.start(&e.player(), list, None, src);
         }
@@ -1433,6 +1436,7 @@ impl App {
             (self.pane, self.row) = (Pane::Songs, i);
             ctx.request_repaint(); // draw the highlight where it is now
         }
+        if shuffle { crate::shuffle_list(self.rt.handle(), &self.engine, &self.state, &ctx) }
         if let Some(id) = like { self.toggle_like(id) }
         if let (Some(id), Some(e)) = (follow, self.engine.get()) { crate::toggle_follow(self.rt.handle(), e, &self.state, id) }
         if let (true, Some(e)) = (save, self.engine.get()) { crate::save_playlist(self.rt.handle(), e, &self.state, &ctx) }

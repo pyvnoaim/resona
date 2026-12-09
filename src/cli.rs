@@ -15,7 +15,7 @@ use eframe::egui;
 use librespot::playback::mixer::Mixer;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use crate::{add_to, api, ask_members, command, controls::*, engine::*, fetch_lyrics, new_playlist, open_list, settings::*, state::*, toggle_like, ui::{album_of, artist_of, day_label, own_lists, short_err}};
+use crate::{add_to, api, ask_members, command, controls::*, engine::*, fetch_lyrics, new_playlist, open_list, shuffle_list, settings::*, state::*, toggle_like, ui::{album_of, artist_of, day_label, own_lists, short_err}};
 
 type C = (u8, u8, u8);
 const BG: C = (0x1a, 0x1d, 0x23);
@@ -68,7 +68,7 @@ const SONG_KEYS: &[(&str, &str)] = &[("enter", "play"), ("a", "queue"), ("l", "l
 /// `?`: every key, in groups.
 const ALL_KEYS: &[(&str, &[(&str, &str)])] = &[
     ("move", &[("↑↓ j k", "move"), ("pgup pgdn", "a page"), ("home end", "top, bottom"), ("tab", "library / songs"), ("enter", "open / play"), ("/", "search"), (".", "the playing song")]),
-    ("play", &[("space", "pause / play"), ("n b", "next / back"), ("← →", "seek 10 s"), ("+ -", "volume"), ("m", "mute"), ("s", "shuffle"), ("r", "repeat")]),
+    ("play", &[("space", "pause / play"), ("n b", "next / back"), ("← →", "seek 10 s"), ("+ -", "volume"), ("m", "mute"), ("s", "shuffle"), ("S", "shuffle the list (an artist: all their songs)"), ("r", "repeat")]),
     ("song", &[("l", "like"), ("a", "queue (in the queue: remove)"), ("A", "play next (in the queue: to the front)"), ("X", "clear the queue"), ("i", "song radio"), ("g", "artist"), ("G", "album"), ("p", "add to playlist"), ("c", "copy link")]),
     ("view", &[("v", "lyrics"), ("z", "now playing"), ("f", "artists, fans, shows"), ("o", "sort"), ("t", "card / board"), ("?", "these keys"), ("^L", "redraw"), ("q", "quit")]),
 ];
@@ -276,7 +276,7 @@ pub fn run() {
             Some(Err(_)) => break, // the terminal is gone
             _ => continue, // a resize or a media key just redraws
         };
-        if k.kind == KeyEventKind::Press && !ui.key(k, slot.get(), &state, rt.handle(), &ctx) { break }
+        if k.kind == KeyEventKind::Press && !ui.key(k, &slot, &state, rt.handle(), &ctx) { break }
     }
     if let Some(e) = slot.get() { crate::plays::send_last(rt.handle(), e.session(), &state) }
     let saving = save_resume(&state.lock().unwrap());
@@ -285,7 +285,8 @@ pub fn run() {
 
 impl Tui {
     /// One key. Returns false to quit.
-    fn key(&mut self, k: KeyEvent, e: Option<&Engine>, state: &Shared, rt: &tokio::runtime::Handle, ctx: &egui::Context) -> bool {
+    fn key(&mut self, k: KeyEvent, slot: &Arc<OnceLock<Engine>>, state: &Shared, rt: &tokio::runtime::Handle, ctx: &egui::Context) -> bool {
+        let e = slot.get();
         if k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL) { return false }
         if let Some(q) = &mut self.search {
             match k.code {
@@ -389,6 +390,7 @@ impl Tui {
                 set_setting("volume", &format!("{:.2}", self.volume));
             }
             KeyCode::Char('s') => cmd(Cmd::Shuffle),
+            KeyCode::Char('S') => shuffle_list(rt, slot, state, ctx),
             KeyCode::Char('m') => {
                 // Not saved: the next start comes back at the volume from before.
                 self.volume = match self.muted.take() { Some(v) => v, None => { self.muted = Some(self.volume); 0.0 } };

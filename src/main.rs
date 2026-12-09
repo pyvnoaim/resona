@@ -712,6 +712,31 @@ pub fn save_playlist(rt: &tokio::runtime::Handle, e: &Engine, state: &Shared, ct
     });
 }
 
+/// Shuffle-plays the open list (the window's Shuffle button, the CLI's S). An artist page plays every song they
+/// have out, not just the 20 it shows: those start at once, and the rest of their releases are shuffled in as
+/// they're read (half a minute for a long discography).
+pub fn shuffle_list(rt: &tokio::runtime::Handle, engine: &Arc<OnceLock<Engine>>, state: &Shared, ctx: &egui::Context) {
+    let Some(e) = engine.get() else { return };
+    let mut s = state.lock().unwrap();
+    if s.tracks.is_empty() || matches!(s.view, None | Some(Source::Queue | Source::Search(_))) { return } // pick a song there
+    s.shuffle = true;
+    let (list, src) = (s.tracks.clone(), s.view.clone());
+    s.start(&e.player(), list.clone(), None, src.clone());
+    let Some(a) = s.artist.as_ref().filter(|_| matches!(src, Some(Source::Artist { .. }))) else { return };
+    let releases = a.releases.clone();
+    drop(s);
+    let (session, state, ctx) = (e.session(), state.clone(), ctx.clone());
+    rt.spawn(async move {
+        api::artist_songs(&session, &releases, &list, |more| {
+            let mut s = state.lock().unwrap();
+            if s.queue_src != src { return false } // something else is playing now
+            s.grow_queue(&more);
+            ctx.request_repaint();
+            true
+        }).await;
+    });
+}
+
 /// Follows or unfollows an artist: the button flips at once, and flips back if Spotify says no.
 pub fn toggle_follow(rt: &tokio::runtime::Handle, e: &Engine, state: &Shared, id: String) {
     let artist = id.clone();
